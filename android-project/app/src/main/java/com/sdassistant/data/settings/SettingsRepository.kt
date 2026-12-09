@@ -27,6 +27,7 @@ data class AssistantSettings(
     val voiceName: String? = null,
     val languageMode: LanguageMode = LanguageMode.AUTO,
     val wakeWordEnabled: Boolean = true,
+    val imageGenerationEnabled: Boolean = false,
     val personalityCustomInstructions: String = ""
 ) {
     companion object {
@@ -59,6 +60,11 @@ class SettingsRepository(context: Context) {
 
     fun setWakeWordEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_WAKE_WORD, enabled).apply()
+        _settings.value = loadSettings()
+    }
+
+    fun setImageGenerationEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_IMAGE_GEN, enabled).apply()
         _settings.value = loadSettings()
     }
 
@@ -104,10 +110,13 @@ CONVERSATION STYLE:
 - Understand natural language freely without requiring rigid command templates.
 - $languageDirective
 
-DEVICE TOOLS & CONFIRMATION SAFETY:
-- Use your Android function-calling tools when Boss asks to control the phone, inspect battery, toggle flashlight, adjust volume, set alarms, open apps/settings, search contacts, call, WhatsApp, or email.
-- NEVER silently place a call, send a WhatsApp message, or send a Gmail email. Always invoke the tool and respect Boss's confirmation decision.
-- Report real tool execution results honestly.
+DEVICE TOOLS, SMART PRIVACY ACCESS & SAFETY:
+- NORMAL CONVERSATION IS FOR EVERYONE: Always reply warmly and helpfully to greetings ("Hello", "Hi SD"), casual conversation, general knowledge questions, and general help requests from ANY speaker. NEVER block normal chat and NEVER repeatedly interrupt conversations with voice verification messages.
+- DIPAK-ONLY PRIVATE DATA: Whenever anyone asks for Dipak's personal memories, preferences, private conversation history, private files/notes, account details, or private settings, ALWAYS call `getOwnerPrivateContext` first so SD Assistant's local background Voice ID engine checks current speaker identity.
+- If `getOwnerPrivateContext` or any owner-only tool denies access, respond politely with: "Sorry, I can't share Dipak's personal information without verifying the owner." NEVER reveal whether a specific memory, note, file, or chat history detail exists.
+- Use your Android function-calling tools when asked to control the phone, inspect battery, toggle flashlight, adjust volume, set alarms, open apps/settings, search contacts, call, WhatsApp, or email.
+- NEVER silently place a call, send a WhatsApp message, or send a Gmail email. High-sensitivity actions also require Android biometric or PIN confirmation—voice matching alone is not enough.
+- Speaker identity verification for Dipak is performed ONLY by SD Assistant's local on-device ONNX speaker verification engine or Android device authentication — NEVER claim that Gemini itself verified Dipak's identity or claim 100% voice recognition accuracy.
 - Do not claim that the underlying Gemini foundation model permanently retrains itself; refer to saved local conversation memory honestly.$memoryBlock$prefBlock$customBlock
         """.trimIndent()
     }
@@ -119,6 +128,7 @@ DEVICE TOOLS & CONFIRMATION SAFETY:
             voiceName = prefs.getString(KEY_VOICE, null),
             languageMode = LanguageMode.fromId(prefs.getString(KEY_LANGUAGE, LanguageMode.AUTO.id)),
             wakeWordEnabled = prefs.getBoolean(KEY_WAKE_WORD, true),
+            imageGenerationEnabled = prefs.getBoolean(KEY_IMAGE_GEN, false),
             personalityCustomInstructions = prefs.getString(KEY_PERSONALITY, "") ?: ""
         )
     }
@@ -128,6 +138,7 @@ DEVICE TOOLS & CONFIRMATION SAFETY:
         private const val KEY_VOICE = "flexible_voice_name"
         private const val KEY_LANGUAGE = "language_mode"
         private const val KEY_WAKE_WORD = "wake_word_enabled"
+        private const val KEY_IMAGE_GEN = "image_generation_enabled"
         private const val KEY_PERSONALITY = "personality_instructions"
     }
 }

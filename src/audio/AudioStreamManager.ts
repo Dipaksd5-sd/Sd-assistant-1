@@ -7,6 +7,7 @@
 
 export interface AudioStreamCallbacks {
   onPcm16Base64: (base64: string) => void;
+  onLocalPcm16Float?: (samples16k: Float32Array) => void;
   onAmplitude: (level: number) => void;
   onLocalInterruption?: () => void;
   onError?: (message: string) => void;
@@ -149,6 +150,7 @@ export class AudioStreamManager {
 
         const base64 = float32ToPcm16Base64(resampled);
         this.callbacks?.onPcm16Base64(base64);
+        this.callbacks?.onLocalPcm16Float?.(resampled);
       };
 
       this.sourceNode.connect(this.processorNode);

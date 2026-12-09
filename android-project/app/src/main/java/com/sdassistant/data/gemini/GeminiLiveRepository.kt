@@ -288,5 +288,16 @@ class GeminiLiveRepository {
         add(decl("sendWhatsAppMessage", "Prepares a WhatsApp message after Boss confirmation.", mapOf("contactName" to ("STRING" to "Contact name"), "message" to ("STRING" to "Message text")), listOf("contactName", "message")))
         add(decl("sendGmail", "Prepares a Gmail email after Boss confirmation.", mapOf("recipientEmail" to ("STRING" to "Recipient email"), "subject" to ("STRING" to "Email subject"), "body" to ("STRING" to "Email body")), listOf("recipientEmail", "subject", "body")))
         add(decl("setAlarm", "Sets an alarm for hour (0-23) and minute (0-59).", mapOf("hour" to ("INTEGER" to "Hour 0-23"), "minute" to ("INTEGER" to "Minute 0-59")), listOf("hour", "minute")))
+        // Smart Long-Term Memory & Dynamic Dipak-Only Private Context tools
+        add(decl("getOwnerPrivateContext", "Fetches Dipak's owner-private memories, preferences, private conversation history, or private workspace files dynamically ONLY when background Voice ID confirms VERIFIED_OWNER. Call this whenever someone asks about Dipak's personal info, memories, chat history, notes, or private files.", mapOf("scope" to ("STRING" to "memory|history|files|all"), "query" to ("STRING" to "Optional topic or keyword")), listOf("scope")))
+        add(decl("rememberFact", "Saves a durable long-term user fact. Never save temporary battery/time/status.", mapOf("key" to ("STRING" to "Topic key"), "category" to ("STRING" to "Category"), "fact" to ("STRING" to "Durable fact")), listOf("key", "category", "fact")))
+        add(decl("updateMemory", "Updates an outdated long-term memory.", mapOf("key" to ("STRING" to "Memory key or keyword"), "newFact" to ("STRING" to "Updated durable fact")), listOf("key", "newFact")))
+        add(decl("forgetFact", "Deletes a stored long-term memory matching query.", mapOf("query" to ("STRING" to "Keyword or key to forget")), listOf("query")))
+        // AI Workspace, File Creation, Sharing & Modular Image tools
+        add(decl("generateWorkspaceContent", "Creates selectable prompt/script/code and writes a real file in AI Workspace.", mapOf("title" to ("STRING" to "Item title"), "content" to ("STRING" to "Full generated text or source code"), "fileType" to ("STRING" to "prompt|script|html|css|js|python|kotlin|txt|markdown|pdf|json"), "description" to ("STRING" to "Short description")), listOf("title", "content", "fileType")))
+        add(decl("saveToWorkspace", "Saves prompt or text as a real file in AI Workspace.", mapOf("title" to ("STRING" to "Title"), "content" to ("STRING" to "Content"), "fileType" to ("STRING" to "File format")), listOf("title", "content")))
+        add(decl("openWorkspaceItem", "Opens latest or matching generated file in AI Workspace.", mapOf("query" to ("STRING" to "Optional filename or keyword"))))
+        add(decl("shareWorkspaceItem", "Shares latest or matching AI Workspace file via Android Sharesheet.", mapOf("query" to ("STRING" to "Optional filename or keyword"))))
+        add(decl("generateImageAsset", "Runs modular ImageGenerationProvider; reports honestly if unconfigured.", mapOf("promptRequest" to ("STRING" to "Image description")), listOf("promptRequest")))
     }
 }

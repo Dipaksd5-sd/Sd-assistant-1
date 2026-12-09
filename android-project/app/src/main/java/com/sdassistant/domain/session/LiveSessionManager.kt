@@ -7,6 +7,14 @@ import com.sdassistant.data.gemini.GeminiLiveEvent
 import com.sdassistant.data.gemini.GeminiLiveRepository
 import com.sdassistant.data.memory.ConversationMemoryManager
 import com.sdassistant.data.settings.SettingsRepository
+import com.sdassistant.domain.memory.SmartMemoryManager
+import com.sdassistant.domain.privacy.AccessRequestCategory
+import com.sdassistant.domain.privacy.PrivacyAccessController
+import com.sdassistant.domain.privacy.PrivacyAccessState
+import com.sdassistant.domain.speaker.BackgroundVoiceVerificationEngine
+import com.sdassistant.domain.speaker.SpeakerVerificationManager
+import com.sdassistant.domain.workspace.AIWorkspaceManager
+import com.sdassistant.speaker.SpeakerVerificationResult
 import com.sdassistant.tools.ToolExecutionEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +24,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.jsonPrimitive
 
 enum class SessionState {
     IDLE,
@@ -28,14 +38,26 @@ enum class SessionState {
 
 /**
  * Coordinates the full real-time voice-to-voice lifecycle:
- * AudioStreamManager <-> GeminiLiveRepository <-> ToolExecutionEngine <-> ConversationMemoryManager.
- * Handles automatic exponential-backoff reconnection, model fallback, and clean teardown.
+ * AudioStreamManager <-> GeminiLiveRepository <-> BackgroundVoiceVerificationEngine <->
+ * PrivacyAccessController <-> ToolExecutionEngine <-> SmartMemoryManager <-> AIWorkspaceManager.
+ *
+ * Smart Privacy Access behavior:
+ * - Anyone can converse normally (greetings, general knowledge, general help).
+ * - Background Voice ID runs automatically on incoming voice audio without requiring a manual screen.
+ * - Private memories, private history, and private files are fetched dynamically via
+ *   `getOwnerPrivateContext` ONLY when `PrivacyAccessController` confirms VERIFIED_OWNER.
+ * - Highly sensitive actions require Android biometric/PIN confirmation (not voice matching alone).
  */
 class LiveSessionManager(
     private val geminiLiveRepository: GeminiLiveRepository,
     private val audioStreamManager: AudioStreamManager,
     private val toolExecutionEngine: ToolExecutionEngine,
     private val memoryManager: ConversationMemoryManager,
+    private val smartMemoryManager: SmartMemoryManager,
+    private val aiWorkspaceManager: AIWorkspaceManager,
+    private val speakerVerificationManager: SpeakerVerificationManager,
+    private val privacyAccessController: PrivacyAccessController,
+    private val backgroundVoiceVerificationEngine: BackgroundVoiceVerificationEngine,
     private val settingsRepository: SettingsRepository,
     private val keystoreManager: KeystoreManager,
     private val permissionManager: PermissionManager
@@ -54,6 +76,10 @@ class LiveSessionManager(
     val isMuted: StateFlow<Boolean> = audioStreamManager.isMuted
     val inputAmplitude: StateFlow<Float> = audioStreamManager.inputAmplitude
     val outputAmplitude: StateFlow<Float> = audioStreamManager.outputAmplitude
+    val speakerVerification: StateFlow<SpeakerVerificationResult> =
+        speakerVerificationManager.lastVerification
+    val privacyAccessState: StateFlow<PrivacyAccessState> =
+        privacyAccessController.accessState
 
     private var eventCollectorJob: Job? = null
     private var reconnectJob: Job? = null
@@ -79,6 +105,7 @@ class LiveSessionManager(
         userRequestedStop = false
         reconnectAttempts = 0
         activeModelOverride = null
+        backgroundVoiceVerificationEngine.onConversationStarted()
         memoryManager.startNewSessionId()
         _lastError.value = null
         _sessionState.value = SessionState.CONNECTING
@@ -94,12 +121,15 @@ class LiveSessionManager(
         reconnectJob = null
         audioStreamManager.stop()
         geminiLiveRepository.disconnect()
+        backgroundVoiceVerificationEngine.onConversationStopped()
         _sessionState.value = SessionState.IDLE
         _liveCaption.value = "Session ended"
 
         scope.launch {
             flushTranscriptsToMemory()
-            memoryManager.buildRollingSummaryFromHistory()
+            if (isOwnerPrivateWriteAllowed()) {
+                memoryManager.buildRollingSummaryFromHistory()
+            }
         }
     }
 
@@ -109,13 +139,35 @@ class LiveSessionManager(
         audioStreamManager.interruptPlayback()
     }
 
+    private fun isOwnerPrivateWriteAllowed(): Boolean {
+        if (!speakerVerificationManager.isOwnerEnrolled()) return true
+        return privacyAccessController.evaluate(AccessRequestCategory.PERSONAL_MEMORY).allowed
+    }
+
     private fun connectInternal(apiKey: String) {
         scope.launch {
-            val restored = memoryManager.restoreContextForSession()
+            // Smart Privacy Access: When Dipak's Voice ID is enrolled, NEVER pre-load private memories
+            // into the static session prompt — fetch them dynamically via `getOwnerPrivateContext`
+            // so mid-conversation speaker changes immediately protect Dipak's private data.
+            val preLoadPrivateMemory = !speakerVerificationManager.isOwnerEnrolled()
+            val combinedSummary = if (preLoadPrivateMemory) {
+                val restored = memoryManager.restoreContextForSession()
+                val smartBlock = smartMemoryManager.buildPromptMemoryBlock()
+                listOf(smartBlock, restored.summary)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+            } else {
+                ""
+            }
+            val preferences = if (preLoadPrivateMemory) {
+                memoryManager.restoreContextForSession().preferences
+            } else {
+                emptyList()
+            }
             val settings = settingsRepository.settings.value
             val systemPrompt = settingsRepository.buildSystemPrompt(
-                memorySummary = restored.summary,
-                preferences = restored.preferences
+                memorySummary = combinedSummary,
+                preferences = preferences
             )
             val modelToUse = activeModelOverride ?: settings.modelName
             geminiLiveRepository.connect(
@@ -139,12 +191,16 @@ class LiveSessionManager(
                                 geminiLiveRepository.sendPcm16Audio(b64)
                             },
                             onUserSpeechInterrupted = {
-                                _liveCaption.value = "Listening, Boss…"
+                                _liveCaption.value = "Listening…"
+                            },
+                            onLocalPcm16Shorts = { shorts ->
+                                // Runs silently in the background without blocking Gemini Live streaming
+                                backgroundVoiceVerificationEngine.onAudioChunk(shorts)
                             }
                         )
                         if (audioStarted) {
                             _sessionState.value = SessionState.ACTIVE
-                            _liveCaption.value = "Hello Boss! Listening…"
+                            _liveCaption.value = "Hello! Listening…"
                         } else {
                             _lastError.value = audioStreamManager.lastError.value
                             _sessionState.value = SessionState.ERROR
@@ -177,22 +233,27 @@ class LiveSessionManager(
                     is GeminiLiveEvent.ToolCallRequested -> {
                         for (call in event.calls) {
                             launch {
-                                val result = toolExecutionEngine.execute(
-                                    callId = call.id,
-                                    toolName = call.name,
-                                    args = call.args
+                                val (success, message, data) = dispatchToolCall(
+                                    call.id,
+                                    call.name,
+                                    call.args
                                 )
                                 geminiLiveRepository.sendToolResponse(
                                     callId = call.id,
                                     name = call.name,
-                                    success = result.success,
-                                    message = result.message,
-                                    data = result.data
+                                    success = success,
+                                    message = message,
+                                    data = data
                                 )
-                                memoryManager.saveTurn(
-                                    role = "tool",
-                                    content = "${call.name}: ${result.message}"
-                                )
+                                // Battery & transient readings go ONLY to auto-expiring Temporary Context
+                                if (call.name == "getBatteryInfo") {
+                                    smartMemoryManager.recordTemporaryReading("battery_status", message)
+                                } else if (isOwnerPrivateWriteAllowed()) {
+                                    memoryManager.saveTurn(
+                                        role = "tool",
+                                        content = "${call.name}: $message"
+                                    )
+                                }
                             }
                         }
                     }
@@ -215,6 +276,107 @@ class LiveSessionManager(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private suspend fun dispatchToolCall(
+        callId: String,
+        toolName: String,
+        args: kotlinx.serialization.json.JsonObject
+    ): Triple<Boolean, String, Map<String, String>> {
+        fun str(k: String) = args[k]?.jsonPrimitive?.content.orEmpty()
+
+        // Central Smart Privacy Access check whenever Dipak's Voice ID is enrolled
+        if (speakerVerificationManager.isOwnerEnrolled()) {
+            val category = if (toolName == "getOwnerPrivateContext") {
+                when (str("scope").lowercase()) {
+                    "history" -> AccessRequestCategory.PRIVATE_HISTORY
+                    "files" -> AccessRequestCategory.PRIVATE_FILES
+                    else -> AccessRequestCategory.PERSONAL_MEMORY
+                }
+            } else {
+                privacyAccessController.classifyTool(toolName)
+            }
+
+            val decision = privacyAccessController.evaluate(category)
+            if (!decision.allowed) {
+                // Zero existence leakage: never disclose whether any private data exists
+                return Triple(
+                    false,
+                    decision.politeRefusalMessage ?: PrivacyAccessController.OWNER_PRIVATE_REFUSAL_MESSAGE,
+                    mapOf(
+                        "accessState" to decision.accessState.name,
+                        "requiresDeviceAuth" to decision.requiresDeviceBiometricOrPin.toString()
+                    )
+                )
+            }
+        }
+
+        return when (toolName) {
+            "getOwnerPrivateContext" -> {
+                val scopeArg = str("scope").lowercase().ifBlank { "all" }
+                val parts = mutableListOf<String>()
+
+                if (scopeArg == "memory" || scopeArg == "all") {
+                    val smartBlock = smartMemoryManager.buildPromptMemoryBlock()
+                    if (smartBlock.isNotBlank()) parts.add(smartBlock)
+                }
+                if (scopeArg == "history" || scopeArg == "all") {
+                    val restored = memoryManager.restoreContextForSession()
+                    if (restored.summary.isNotBlank()) {
+                        parts.add("PRIVATE CONVERSATION SUMMARY:\n${restored.summary}")
+                    }
+                }
+                if (scopeArg == "files" || scopeArg == "all") {
+                    val files = aiWorkspaceManager.allItems.first().take(8)
+                    if (files.isNotEmpty()) {
+                        val listing = files.joinToString("\n") { "- ${it.title} (${it.fileType})" }
+                        parts.add("DIPAK PRIVATE WORKSPACE FILES:\n$listing")
+                    }
+                }
+
+                val payload = parts.joinToString("\n\n").ifBlank {
+                    "Owner verified (Dipak). No saved items matched that private category yet."
+                }
+                Triple(true, payload, mapOf("accessState" to privacyAccessController.accessState.value.name))
+            }
+            "rememberFact" -> {
+                val res = smartMemoryManager.rememberFact(str("key"), str("category"), str("fact"), true)
+                Triple(res.success, res.message, emptyMap())
+            }
+            "updateMemory" -> {
+                val res = smartMemoryManager.updateMemory(str("key"), str("newFact"))
+                Triple(res.success, res.message, emptyMap())
+            }
+            "forgetFact" -> {
+                val res = smartMemoryManager.forgetFact(str("query"))
+                Triple(res.success, res.message, emptyMap())
+            }
+            "generateWorkspaceContent", "saveToWorkspace" -> {
+                val res = aiWorkspaceManager.createAndSaveContent(
+                    title = str("title"),
+                    content = str("content"),
+                    fileTypeRaw = str("fileType").ifBlank { "txt" },
+                    description = str("description")
+                )
+                Triple(res.success, res.message, mapOf("filePath" to (res.item?.filePath.orEmpty())))
+            }
+            "openWorkspaceItem" -> {
+                val res = aiWorkspaceManager.openItem(str("query"))
+                Triple(res.success, res.message, mapOf("title" to (res.item?.title.orEmpty())))
+            }
+            "shareWorkspaceItem" -> {
+                val res = aiWorkspaceManager.shareItem(str("query"))
+                Triple(res.success, res.message, emptyMap())
+            }
+            "generateImageAsset" -> {
+                val res = aiWorkspaceManager.requestImageGeneration(str("promptRequest"))
+                Triple(res.success, res.message, emptyMap())
+            }
+            else -> {
+                val r = toolExecutionEngine.execute(callId, toolName, args)
+                Triple(r.success, r.message, r.data)
             }
         }
     }
@@ -242,8 +404,14 @@ class LiveSessionManager(
         val assistantText = outputBuffer.toString().trim()
         inputBuffer.clear()
         outputBuffer.clear()
-        if (userText.isNotEmpty()) memoryManager.saveTurn("user", userText)
-        if (assistantText.isNotEmpty()) memoryManager.saveTurn("assistant", assistantText)
+        val ownerAuthorized = isOwnerPrivateWriteAllowed()
+        if (userText.isNotEmpty() && ownerAuthorized) {
+            memoryManager.saveTurn("user", userText)
+            smartMemoryManager.inspectTurnAndExtractDurableFacts(userText)
+        }
+        if (assistantText.isNotEmpty() && ownerAuthorized) {
+            memoryManager.saveTurn("assistant", assistantText)
+        }
     }
 
     companion object {

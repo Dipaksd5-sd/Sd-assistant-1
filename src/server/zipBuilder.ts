@@ -24,6 +24,10 @@ interface ZipEntry {
   data: Buffer;
 }
 
+const IGNORED_DIRS = new Set([".git", ".gradle", ".idea", "build", "captures"]);
+const IGNORED_FILES = new Set(["local.properties", ".env", ".env.local"]);
+const IGNORED_EXTENSIONS = [".jks", ".keystore", ".p12", ".pem", ".key", ".apk", ".aab"];
+
 function collectEntries(
   dir: string,
   baseDir: string,
@@ -33,8 +37,13 @@ function collectEntries(
   for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, item.name);
     if (item.isDirectory()) {
+      if (IGNORED_DIRS.has(item.name)) continue;
       entries.push(...collectEntries(full, baseDir, rootFolder));
     } else if (item.isFile()) {
+      if (IGNORED_FILES.has(item.name)) continue;
+      if (IGNORED_EXTENSIONS.some((ext) => item.name.toLowerCase().endsWith(ext))) {
+        continue;
+      }
       const rel = path.relative(baseDir, full).replace(/\\/g, "/");
       const entryName = rootFolder ? `${rootFolder}/${rel}` : rel;
       entries.push({ name: entryName, data: fs.readFileSync(full) });

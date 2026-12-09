@@ -2,11 +2,15 @@ import { useEffect, useState } from "react";
 import {
   Brain,
   Check,
+  Clock,
   Code2,
   Download,
   FileCode,
   FolderArchive,
+  Layers,
+  Plus,
   Send,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
@@ -14,12 +18,25 @@ import {
   X,
 } from "lucide-react";
 import {
+  LongTermMemoryCategory,
   PersistentMemoryState,
 } from "../services/memoryStore";
 import {
   SimulatedAndroidDeviceState,
   ToolExecutionLog,
 } from "../services/browserToolExecutor";
+import {
+  ImageGenerationNotice,
+  WorkspaceFileType,
+  WorkspaceItem,
+} from "../services/workspaceStore";
+import {
+  LocalOwnerVoiceProfile,
+  SpeakerVerificationOutcome,
+} from "../services/speakerProfileStore";
+import { PrivacyAccessState } from "../services/privacyAccessController";
+import { AIWorkspacePanel } from "./AIWorkspacePanel";
+import { VoiceIdPanel } from "./VoiceIdPanel";
 
 export interface VoiceOption {
   id: string;
@@ -31,6 +48,13 @@ export interface VoiceOption {
 }
 
 export type LanguageMode = "auto" | "hindi" | "hinglish" | "english";
+export type DrawerTab =
+  | "workspace"
+  | "memory"
+  | "voiceid"
+  | "voice"
+  | "tools"
+  | "android";
 
 interface AndroidProjectFile {
   path: string;
@@ -39,6 +63,8 @@ interface AndroidProjectFile {
 
 interface KeypadDrawerProps {
   open: boolean;
+  activeTab: DrawerTab;
+  onChangeTab: (tab: DrawerTab) => void;
   onClose: () => void;
   voices: VoiceOption[];
   selectedVoice: string;
@@ -51,18 +77,53 @@ interface KeypadDrawerProps {
   memory: PersistentMemoryState;
   isSummarizing: boolean;
   onSummarizeMemory: () => void;
+  onAddLongTermMemory: (
+    key: string,
+    category: LongTermMemoryCategory,
+    fact: string
+  ) => { saved: boolean; message: string };
+  onDeleteLongTermMemory: (id: string) => void;
+  onClearLongTermMemory: () => void;
   onDeleteTurn: (id: string) => void;
   onClearMemory: () => void;
   toolLogs: ToolExecutionLog[];
   deviceState: SimulatedAndroidDeviceState;
   isConnected: boolean;
   onSendTextCommand: (text: string) => void;
+  // AI Workspace props
+  workspaceItems: WorkspaceItem[];
+  activeWorkspaceId: string | null;
+  onSelectWorkspaceItem: (id: string | null) => void;
+  isGeneratingWorkspace: boolean;
+  onGenerateWorkspaceContent: (
+    request: string,
+    title: string,
+    fileType: WorkspaceFileType
+  ) => Promise<void>;
+  onSaveWorkspaceEdits: (
+    item: WorkspaceItem,
+    newTitle: string,
+    newContent: string
+  ) => Promise<void>;
+  onDeleteWorkspaceItem: (item: WorkspaceItem) => Promise<void>;
+  imageNotice: ImageGenerationNotice | null;
+  onGenerateImage: (promptRequest: string) => Promise<void>;
+  // Dipak Voice ID & Smart Privacy Access props
+  ownerVoiceProfile: LocalOwnerVoiceProfile | null;
+  speakerVerification: SpeakerVerificationOutcome;
+  privacyAccessState: PrivacyAccessState;
+  fallbackOwnerUnlocked: boolean;
+  onSaveOwnerVoiceProfile: (profile: LocalOwnerVoiceProfile) => void;
+  onDeleteOwnerVoiceProfile: () => void;
+  onSpeakerVerificationResult: (result: SpeakerVerificationOutcome) => void;
+  onUpdateSpeakerThreshold: (threshold: number) => void;
+  onToggleFallbackOwnerUnlock: (unlocked: boolean) => void;
 }
-
-type DrawerTab = "android" | "voice" | "memory" | "tools";
 
 export function KeypadDrawer({
   open,
+  activeTab,
+  onChangeTab,
   onClose,
   voices,
   selectedVoice,
@@ -75,20 +136,46 @@ export function KeypadDrawer({
   memory,
   isSummarizing,
   onSummarizeMemory,
+  onAddLongTermMemory,
+  onDeleteLongTermMemory,
+  onClearLongTermMemory,
   onDeleteTurn,
   onClearMemory,
   toolLogs,
   deviceState,
   isConnected,
   onSendTextCommand,
+  workspaceItems,
+  activeWorkspaceId,
+  onSelectWorkspaceItem,
+  isGeneratingWorkspace,
+  onGenerateWorkspaceContent,
+  onSaveWorkspaceEdits,
+  onDeleteWorkspaceItem,
+  imageNotice,
+  onGenerateImage,
+  ownerVoiceProfile,
+  speakerVerification,
+  privacyAccessState,
+  fallbackOwnerUnlocked,
+  onSaveOwnerVoiceProfile,
+  onDeleteOwnerVoiceProfile,
+  onSpeakerVerificationResult,
+  onUpdateSpeakerThreshold,
+  onToggleFallbackOwnerUnlock,
 }: KeypadDrawerProps) {
-  const [tab, setTab] = useState<DrawerTab>("android");
   const [androidFiles, setAndroidFiles] = useState<AndroidProjectFile[]>([]);
   const [buildNote, setBuildNote] = useState<string>("");
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
   const [selectedFileContent, setSelectedFileContent] = useState<string>("");
   const [loadingFile, setLoadingFile] = useState(false);
   const [textInput, setTextInput] = useState("");
+
+  // Smart memory manual add form
+  const [newFactText, setNewFactText] = useState("");
+  const [newFactCat, setNewFactCat] =
+    useState<LongTermMemoryCategory>("preference");
+  const [memoryFeedback, setMemoryFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || androidFiles.length > 0) return;
@@ -121,48 +208,65 @@ export function KeypadDrawer({
     }
   };
 
+  const handleManualRemember = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = newFactText.trim();
+    if (!text) return;
+    const key = text.slice(0, 28);
+    const res = onAddLongTermMemory(key, newFactCat, text);
+    setMemoryFeedback(res.message);
+    if (res.saved) setNewFactText("");
+    window.setTimeout(() => setMemoryFeedback(null), 3500);
+  };
+
   if (!open) return null;
+
+  const activeTempContext = memory.tempContext.filter(
+    (t) => t.expiresAt > Date.now()
+  );
 
   return (
     <div className="absolute inset-0 z-30 flex flex-col justify-end bg-[#0f1c2e]/40 backdrop-blur-sm">
-      <div className="flex h-[670px] w-full flex-col rounded-t-[36px] bg-[#f4f7fc] text-[#17212e] shadow-[0_-16px_40px_rgba(13,45,168,0.18)]">
+      <div className="flex h-[680px] w-full flex-col rounded-t-[36px] bg-[#f4f7fc] text-[#17212e] shadow-[0_-16px_40px_rgba(13,45,168,0.18)]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#dde5f2] px-5 pt-4 pb-3">
           <div>
             <h2 className="text-[15px] font-semibold text-[#17212e]">
-              SD Assistant Controls
+              SD Assistant Toolbox
             </h2>
             <p className="text-[11px] text-[#5e718c]">
-              Android Kotlin Export, Voice, Memory &amp; Tools
+              AI Workspace, Smart Memory, Voice, Tools &amp; Android ZIP
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close controls"
+            aria-label="Close toolbox"
             className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#e3e9f4] text-[#4d5575] transition hover:bg-[#d5dfef]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Tabs */}
-        <div className="grid grid-cols-4 gap-1 border-b border-[#dde5f2] bg-[#ebf0f9] p-1.5">
+        {/* Toolbox Tabs (existing tabs preserved + Dipak Voice ID tab) */}
+        <div className="grid grid-cols-6 gap-1 border-b border-[#dde5f2] bg-[#ebf0f9] p-1.5">
           {(
             [
-              { id: "android", label: "Android", icon: FolderArchive },
-              { id: "voice", label: "Voice", icon: Sliders },
+              { id: "workspace", label: "Work", icon: Layers },
               { id: "memory", label: "Memory", icon: Brain },
+              { id: "voiceid", label: "Voice ID", icon: ShieldCheck },
+              { id: "voice", label: "Voice", icon: Sliders },
               { id: "tools", label: "Tools", icon: Wrench },
+              { id: "android", label: "Android", icon: FolderArchive },
             ] as const
           ).map(({ id, label, icon: Icon }) => {
-            const active = tab === id;
+            const active = activeTab === id;
             return (
               <button
                 key={id}
                 type="button"
-                onClick={() => setTab(id)}
-                className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[11px] font-medium transition ${
+                onClick={() => onChangeTab(id)}
+                className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[9.5px] font-medium transition ${
                   active
                     ? "bg-white text-[#1d6fdc] shadow-sm"
                     : "text-[#586780] hover:text-[#17212e]"
@@ -177,7 +281,35 @@ export function KeypadDrawer({
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto px-4 py-3">
-          {tab === "android" && (
+          {activeTab === "voiceid" && (
+            <VoiceIdPanel
+              profile={ownerVoiceProfile}
+              verification={speakerVerification}
+              privacyAccessState={privacyAccessState}
+              fallbackUnlocked={fallbackOwnerUnlocked}
+              onSaveProfile={onSaveOwnerVoiceProfile}
+              onDeleteProfile={onDeleteOwnerVoiceProfile}
+              onVerificationResult={onSpeakerVerificationResult}
+              onUpdateThreshold={onUpdateSpeakerThreshold}
+              onToggleFallbackUnlock={onToggleFallbackOwnerUnlock}
+            />
+          )}
+
+          {activeTab === "workspace" && (
+            <AIWorkspacePanel
+              items={workspaceItems}
+              activeItemId={activeWorkspaceId}
+              onSelectItem={onSelectWorkspaceItem}
+              isGenerating={isGeneratingWorkspace}
+              onGenerateContent={onGenerateWorkspaceContent}
+              onSaveEdits={onSaveWorkspaceEdits}
+              onDeleteItem={onDeleteWorkspaceItem}
+              imageNotice={imageNotice}
+              onGenerateImage={onGenerateImage}
+            />
+          )}
+
+          {activeTab === "android" && (
             <div className="space-y-3">
               <div className="rounded-2xl bg-gradient-to-br from-[#1d6fdc] to-[#0d2da8] p-4 text-white shadow-sm">
                 <div className="flex items-start justify-between gap-2">
@@ -186,8 +318,8 @@ export function KeypadDrawer({
                       Native Android Kotlin Project
                     </p>
                     <p className="mt-0.5 text-[11px] text-white/80">
-                      Clean Architecture + MVVM • {androidFiles.length} files
-                      ready for Android Studio &amp; Termux
+                      Clean Architecture + Room v2 Migration + AI Workspace •{" "}
+                      {androidFiles.length} files
                     </p>
                   </div>
                   <Code2 className="h-5 w-5 shrink-0 text-[#86dcff]" />
@@ -254,7 +386,7 @@ export function KeypadDrawer({
             </div>
           )}
 
-          {tab === "voice" && (
+          {activeTab === "voice" && (
             <div className="space-y-4">
               {/* Language */}
               <div>
@@ -375,44 +507,149 @@ export function KeypadDrawer({
             </div>
           )}
 
-          {tab === "memory" && (
+          {activeTab === "memory" && (
             <div className="space-y-3">
-              <div className="rounded-2xl border border-[#dde5f2] bg-white p-3">
+              {/* Tier B: Smart Long-Term Memory */}
+              <div className="space-y-2 rounded-2xl border border-[#dde5f2] bg-white p-3">
                 <div className="flex items-center justify-between">
-                  <p className="text-[11px] font-semibold tracking-wide text-[#5e718c] uppercase">
-                    Session Memory Summary
+                  <p className="text-[11px] font-semibold tracking-wide text-[#1d6fdc] uppercase">
+                    Long-Term Memory ({memory.longTerm.length})
                   </p>
-                  <button
-                    type="button"
-                    disabled={isSummarizing || memory.turns.length === 0}
-                    onClick={onSummarizeMemory}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-[#e7f1ff] px-2.5 py-1 text-[10px] font-semibold text-[#1d6fdc] disabled:opacity-40"
-                  >
-                    <Sparkles className="h-3 w-3" />
-                    {isSummarizing ? "Updating..." : "Summarize"}
-                  </button>
-                </div>
-                <p className="mt-2 text-[12px] leading-relaxed text-[#25364d]">
-                  {memory.summary ||
-                    "No memory summary saved yet. Start a conversation and SD Assistant will remember useful context across sessions."}
-                </p>
-                {memory.preferences.length > 0 && (
-                  <div className="mt-2.5 flex flex-wrap gap-1">
-                    {memory.preferences.map((pref, i) => (
-                      <span
-                        key={i}
-                        className="rounded-lg bg-[#eef4ff] px-2 py-0.5 text-[10px] font-medium text-[#1d6fdc]"
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isSummarizing || memory.turns.length === 0}
+                      onClick={onSummarizeMemory}
+                      className="flex cursor-pointer items-center gap-1 rounded-lg bg-[#e7f1ff] px-2 py-1 text-[10px] font-semibold text-[#1d6fdc] disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      {isSummarizing ? "Extracting..." : "Smart Sync"}
+                    </button>
+                    {memory.longTerm.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={onClearLongTermMemory}
+                        className="cursor-pointer text-[10px] font-medium text-[#e04f5f]"
                       >
-                        {pref}
-                      </span>
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Add durable fact form (filters temporary info automatically) */}
+                <form
+                  onSubmit={handleManualRemember}
+                  className="flex gap-1.5 pt-0.5"
+                >
+                  <select
+                    value={newFactCat}
+                    onChange={(e) =>
+                      setNewFactCat(e.target.value as LongTermMemoryCategory)
+                    }
+                    aria-label="Memory category"
+                    className="rounded-lg border border-[#d6e2f5] bg-[#f4f7fc] px-1.5 py-1.5 text-[10px] font-medium text-[#17212e] outline-none"
+                  >
+                    <option value="preference">Pref</option>
+                    <option value="identity">Name</option>
+                    <option value="project">Project</option>
+                    <option value="workflow">Workflow</option>
+                    <option value="instruction">Rule</option>
+                    <option value="goal">Goal</option>
+                    <option value="decision">Decision</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={newFactText}
+                    onChange={(e) => setNewFactText(e.target.value)}
+                    placeholder="Remember durable fact..."
+                    className="min-w-0 flex-1 rounded-lg border border-[#d6e2f5] bg-[#f8faff] px-2 py-1.5 text-[11px] text-[#17212e] outline-none focus:border-[#1d6fdc]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newFactText.trim()}
+                    aria-label="Save memory"
+                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#1d6fdc] text-white disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+
+                {memoryFeedback && (
+                  <p className="rounded-lg bg-[#eef4ff] px-2.5 py-1.5 text-[10.5px] text-[#1d6fdc]">
+                    {memoryFeedback}
+                  </p>
+                )}
+
+                {memory.longTerm.length === 0 ? (
+                  <p className="text-[11px] leading-relaxed text-[#5e718c]">
+                    Saves durable facts (name, projects, preferences, goals,
+                    instructions). Automatically excludes temporary info like
+                    battery % or current time.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {memory.longTerm.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 rounded-xl border border-[#e7eef9] bg-[#f8fbff] p-2"
+                      >
+                        <div className="min-w-0">
+                          <span className="inline-block rounded bg-[#e3efff] px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#1d6fdc]">
+                            {item.category}
+                          </span>
+                          <p className="mt-1 text-[11px] leading-snug text-[#1e2c40]">
+                            {item.fact}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLongTermMemory(item.id)}
+                          aria-label="Forget memory entry"
+                          className="shrink-0 cursor-pointer p-1 text-[#8da0ba] hover:text-[#e04f5f]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
+
+                {memory.summary && (
+                  <p className="border-t border-[#ebf0f9] pt-2 text-[11px] text-[#4f607a]">
+                    <span className="font-semibold text-[#17212e]">
+                      Summary:{" "}
+                    </span>
+                    {memory.summary}
+                  </p>
+                )}
               </div>
 
-              <div className="flex items-center justify-between">
+              {/* Tier C: Temporary Context (Auto-expiring) */}
+              {activeTempContext.length > 0 && (
+                <div className="rounded-2xl border border-[#e5ecf7] bg-[#f9fbff] p-2.5">
+                  <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-[#667892]">
+                    <Clock className="h-3 w-3" />
+                    Temporary Context (Auto-Expires • Not Saved Permanently)
+                  </div>
+                  <div className="mt-1.5 space-y-1">
+                    {activeTempContext.map((tmp) => (
+                      <p
+                        key={tmp.key}
+                        className="text-[10.5px] text-[#4f607a]"
+                      >
+                        <span className="font-medium">{tmp.key}:</span>{" "}
+                        {tmp.value}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Tier A: Conversation History */}
+              <div className="flex items-center justify-between pt-1">
                 <p className="text-[11px] font-semibold tracking-wide text-[#5e718c] uppercase">
-                  Saved Turns ({memory.turns.length})
+                  Conversation History ({memory.turns.length})
                 </p>
                 {memory.turns.length > 0 && (
                   <button
@@ -421,14 +658,14 @@ export function KeypadDrawer({
                     className="flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[#e04f5f]"
                   >
                     <Trash2 className="h-3 w-3" />
-                    Clear Memory
+                    Clear All
                   </button>
                 )}
               </div>
 
               {memory.turns.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[#cbd5e1] p-4 text-center text-[11px] text-[#6d7f99]">
-                  Conversation history will appear here automatically.
+                <p className="rounded-xl border border-dashed border-[#cbd5e1] p-3 text-center text-[11px] text-[#6d7f99]">
+                  Conversation turns appear here with timestamps.
                 </p>
               ) : (
                 <div className="space-y-1.5">
@@ -438,13 +675,21 @@ export function KeypadDrawer({
                       className="flex items-start justify-between gap-2 rounded-xl border border-[#e2e9f5] bg-white p-2.5"
                     >
                       <div className="min-w-0">
-                        <span className="text-[10px] font-semibold uppercase text-[#1d6fdc]">
-                          {turn.role === "user"
-                            ? "Boss"
-                            : turn.role === "tool"
-                              ? "Device Tool"
-                              : "SD Assistant"}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-semibold uppercase text-[#1d6fdc]">
+                            {turn.role === "user"
+                              ? "Boss"
+                              : turn.role === "tool"
+                                ? "Tool"
+                                : "SD Assistant"}
+                          </span>
+                          <span className="text-[9px] text-[#8da0ba]">
+                            {new Date(turn.timestamp).toLocaleTimeString([], {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </div>
                         <p className="mt-0.5 text-[11px] leading-snug text-[#25364d]">
                           {turn.text}
                         </p>
@@ -464,7 +709,7 @@ export function KeypadDrawer({
             </div>
           )}
 
-          {tab === "tools" && (
+          {activeTab === "tools" && (
             <div className="space-y-3">
               {/* Quick text command during live session */}
               <form
@@ -483,7 +728,7 @@ export function KeypadDrawer({
                   disabled={!isConnected}
                   placeholder={
                     isConnected
-                      ? 'Send text command (e.g. "Battery check karo")'
+                      ? 'Send command (e.g. "HTML file banao")'
                       : "Start call first to send commands"
                   }
                   className="flex-1 rounded-xl border border-[#d6e2f5] bg-white px-3 py-2 text-[12px] text-[#17212e] outline-none focus:border-[#1d6fdc] disabled:opacity-50"
@@ -526,8 +771,9 @@ export function KeypadDrawer({
                 </p>
                 {toolLogs.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-[#cbd5e1] p-4 text-center text-[11px] text-[#6d7f99]">
-                    Ask SD Assistant to check battery, toggle flashlight, set an
-                    alarm, set volume, or send a message (confirmation required).
+                    Ask SD Assistant to check battery, toggle flashlight, write
+                    a prompt/code/HTML file, remember a preference, or share a
+                    file.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
@@ -545,7 +791,7 @@ export function KeypadDrawer({
                               log.success ? "text-[#178a4e]" : "text-[#d94857]"
                             }`}
                           >
-                            {log.success ? "OK" : "Cancelled / Err"}
+                            {log.success ? "OK" : "Info / Err"}
                           </span>
                         </div>
                         <p className="mt-1 text-[11px] text-[#33445c]">

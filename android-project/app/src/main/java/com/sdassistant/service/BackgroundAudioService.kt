@@ -80,6 +80,10 @@ class BackgroundAudioService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_ACTIVATE_NOW -> {
+                if (!container.permissionManager.hasMicrophonePermission()) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 wakeWordDetector?.stop()
                 container.liveSessionManager.startSession()
             }
@@ -88,7 +92,23 @@ class BackgroundAudioService : Service() {
             }
         }
 
-        val notification = buildNotification("Listening for \"Hey SD\" or \"SD\"")
+        // Strict Android privacy & foreground-service compliance:
+        // Never start FOREGROUND_SERVICE_TYPE_MICROPHONE or monitor audio without granted permission.
+        if (!container.permissionManager.hasMicrophonePermission()) {
+            wakeWordDetector?.stop()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val wakeEnabled = container.settingsRepository.settings.value.wakeWordEnabled
+        val activeSession = container.liveSessionManager.sessionState.value != SessionState.IDLE
+        val statusLabel = when {
+            activeSession -> "SD Assistant active • Background Voice ID protecting private data"
+            wakeEnabled -> "Listening for \"Hey SD\" or \"SD\""
+            else -> "SD Assistant ready (mic idle)"
+        }
+
+        val notification = buildNotification(statusLabel)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -99,10 +119,7 @@ class BackgroundAudioService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
-        if (container.settingsRepository.settings.value.wakeWordEnabled &&
-            container.liveSessionManager.sessionState.value == SessionState.IDLE &&
-            container.permissionManager.hasMicrophonePermission()
-        ) {
+        if (wakeEnabled && !activeSession) {
             wakeWordDetector?.start()
         }
 

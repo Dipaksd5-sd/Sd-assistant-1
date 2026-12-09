@@ -25,20 +25,24 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        // Read optional development API key from local.properties (never commit real keys)
-        val devKey = localProps.getProperty("GEMINI_API_KEY", "")
-        buildConfigField("String", "DEV_GEMINI_API_KEY", "\"$devKey\"")
     }
 
     signingConfigs {
         create("release") {
-            val keystorePath = localProps.getProperty("RELEASE_STORE_FILE", "")
+            val keystorePath = System.getenv("RELEASE_STORE_FILE")
+                ?.takeIf { it.isNotBlank() }
+                ?: localProps.getProperty("RELEASE_STORE_FILE", "")
             if (keystorePath.isNotBlank()) {
                 storeFile = file(keystorePath)
-                storePassword = localProps.getProperty("RELEASE_STORE_PASSWORD", "")
-                keyAlias = localProps.getProperty("RELEASE_KEY_ALIAS", "")
-                keyPassword = localProps.getProperty("RELEASE_KEY_PASSWORD", "")
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: localProps.getProperty("RELEASE_STORE_PASSWORD", "")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: localProps.getProperty("RELEASE_KEY_ALIAS", "")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: localProps.getProperty("RELEASE_KEY_PASSWORD", "")
             }
         }
     }
@@ -47,16 +51,21 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             isDebuggable = true
+            // Optional local development key from untracked local.properties (never embedded in release builds)
+            val devKey = localProps.getProperty("GEMINI_API_KEY", "").trim()
+            buildConfigField("String", "DEV_GEMINI_API_KEY", "\"$devKey\"")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            // Security safeguard: never bake a personal API key into public release APKs
+            buildConfigField("String", "DEV_GEMINI_API_KEY", "\"\"")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
             val releaseConfig = signingConfigs.findByName("release")
-            if (releaseConfig?.storeFile != null) {
+            if (releaseConfig?.storeFile != null && releaseConfig.storeFile!!.exists()) {
                 signingConfig = releaseConfig
             }
         }
@@ -103,6 +112,11 @@ dependencies {
 
     // Android Keystore & Security
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+
+    // On-Device Speaker Verification (ONNX Runtime Mobile — lightweight for 6GB RAM phones)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 
     // Testing
     testImplementation("junit:junit:4.13.2")

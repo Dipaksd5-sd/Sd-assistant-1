@@ -14,6 +14,21 @@ import {
   SENSITIVE_ANDROID_TOOLS,
 } from "./src/server/androidTools.ts";
 import { buildDirectoryZipBuffer } from "./src/server/zipBuilder.ts";
+import {
+  deleteRealWorkspaceFile,
+  FILE_TYPE_SPECS,
+  normalizeFileType,
+  resolveSafeWorkspaceFilePath,
+  writeRealWorkspaceFile,
+} from "./src/server/fileGenerationEngine.ts";
+import {
+  getActiveImageGenerationProvider,
+  refineImagePrompt,
+} from "./src/server/imageGenerationProvider.ts";
+import {
+  extractSmartLongTermMemories,
+  isTemporaryInformation,
+} from "./src/server/smartMemoryExtractor.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,6 +145,250 @@ Return ONLY valid JSON with:
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to summarize memory";
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // 2b. Smart Long-Term Memory extraction (strictly filters temporary info & avoids duplicates)
+  app.post("/api/memory/extract", async (req, res) => {
+    try {
+      assertApiKey();
+      const { turns, existingMemories } = req.body as {
+        turns?: Array<{ role: string; text: string }>;
+        existingMemories?: Array<{ key: string; category: string; fact: string }>;
+      };
+      if (!Array.isArray(turns) || turns.length === 0) {
+        return res.json({ summary: "", upserts: [], rejectedTemporaryNotes: [] });
+      }
+      const extracted = await extractSmartLongTermMemories(
+        turns,
+        Array.isArray(existingMemories) ? existingMemories : []
+      );
+      return res.json(extracted);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to extract smart memories";
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // 2c. Temporary info validation helper for explicit memory writes
+  app.post("/api/memory/validate", (req, res) => {
+    const fact = typeof req.body?.fact === "string" ? req.body.fact : "";
+    return res.json({ temporary: isTemporaryInformation(fact) });
+  });
+
+  // 2d. AI Workspace — Generate content + create real file on disk
+  app.post("/api/workspace/generate", async (req, res) => {
+    try {
+      assertApiKey();
+      const { request, title, fileType: rawType, description } = req.body as {
+        request?: string;
+        title?: string;
+        fileType?: string;
+        description?: string;
+      };
+      const userPrompt = (request ?? "").trim();
+      if (!userPrompt) {
+        return res.status(400).json({ error: "Generation request is required." });
+      }
+
+      const fileType = normalizeFileType(rawType);
+      const spec = FILE_TYPE_SPECS[fileType];
+      const itemTitle = (title ?? "").trim() || `SD ${spec.label.split(" ")[0]} Output`;
+
+      const formatInstruction =
+        fileType === "html"
+          ? "Return ONLY complete, valid, standalone HTML5 source code starting with <!doctype html>. No markdown code fences."
+          : fileType === "css"
+            ? "Return ONLY clean, production-ready CSS code. No markdown code fences."
+            : fileType === "js"
+              ? "Return ONLY clean, well-structured JavaScript code. No markdown code fences."
+              : fileType === "python"
+                ? "Return ONLY clean, runnable Python 3 code. No markdown code fences."
+                : fileType === "kotlin"
+                  ? "Return ONLY clean, idiomatic Kotlin code. No markdown code fences."
+                  : fileType === "json"
+                    ? "Return ONLY valid pretty-printed JSON. No markdown code fences."
+                    : fileType === "markdown"
+                      ? "Return well-structured Markdown content directly."
+                      : fileType === "pdf"
+                        ? "Return clean, well-structured plain text document content (headings, paragraphs, bullet points, no markdown asterisks) ready to render into a PDF document."
+                        : "Return ONLY the clean, ready-to-copy text/prompt/script requested without conversational filler.";
+
+      const response = await ai.models.generateContent({
+        model: SUMMARY_MODEL,
+        contents: `Create the following output for Boss.\nTitle: ${itemTitle}\nTarget Format: ${fileType} (.${spec.extension})\nRequest: ${userPrompt}\n\n${formatInstruction}`,
+      });
+
+      let generatedText = (response.text ?? "").trim();
+      // Strip outer triple-backtick code fences if model included them for source files
+      if (
+        ["html", "css", "js", "python", "kotlin", "json"].includes(fileType) &&
+        generatedText.startsWith("```")
+      ) {
+        generatedText = generatedText
+          .replace(/^```[a-zA-Z0-9_-]*\r?\n/, "")
+          .replace(/\r?\n```$/, "")
+          .trim();
+      }
+
+      if (!generatedText) {
+        return res.status(502).json({ error: "Model returned empty content." });
+      }
+
+      const id = `ws_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const written = writeRealWorkspaceFile(id, itemTitle, fileType, generatedText);
+
+      return res.json({
+        id,
+        title: itemTitle,
+        content: generatedText,
+        fileType,
+        extension: spec.extension,
+        mimeType: written.mimeType,
+        description:
+          (description ?? "").trim() ||
+          `Generated ${spec.label} from request: ${userPrompt.slice(0, 90)}`,
+        fileName: written.fileName,
+        sizeBytes: written.sizeBytes,
+        downloadUrl: written.downloadUrl,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Workspace generation failed.";
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // 2e. AI Workspace — Write/update a real file on disk (Save, Edit, Rename)
+  app.post("/api/workspace/save-file", (req, res) => {
+    try {
+      const { id, title, content, fileType: rawType, previousFileName } =
+        req.body as {
+          id?: string;
+          title?: string;
+          content?: string;
+          fileType?: string;
+          previousFileName?: string;
+        };
+      const fileType = normalizeFileType(rawType);
+      const itemTitle = (title ?? "").trim() || "SD Saved Output";
+      const body = typeof content === "string" ? content : "";
+      const itemId =
+        (id ?? "").trim() ||
+        `ws_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      if (previousFileName) {
+        deleteRealWorkspaceFile(previousFileName);
+      }
+
+      const written = writeRealWorkspaceFile(itemId, itemTitle, fileType, body);
+      const spec = FILE_TYPE_SPECS[fileType];
+
+      return res.json({
+        id: itemId,
+        title: itemTitle,
+        content: body,
+        fileType,
+        extension: spec.extension,
+        mimeType: written.mimeType,
+        fileName: written.fileName,
+        sizeBytes: written.sizeBytes,
+        downloadUrl: written.downloadUrl,
+        updatedAt: Date.now(),
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to save workspace file.";
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // 2f. AI Workspace — Serve & Delete real generated files
+  app.get("/api/workspace/files/:fileName", (req, res) => {
+    const fileName = req.params.fileName;
+    const safePath = resolveSafeWorkspaceFilePath(fileName);
+    if (!safePath) {
+      return res.status(404).json({ error: "Generated file not found." });
+    }
+    const ext = path.extname(fileName).replace(".", "").toLowerCase();
+    const matched = Object.values(FILE_TYPE_SPECS).find(
+      (s) => s.extension === ext
+    );
+    res.setHeader("Content-Type", matched?.mimeType ?? "application/octet-stream");
+    if (req.query.download === "1") {
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${fileName.replace(/"/g, "")}"`
+      );
+    }
+    return res.sendFile(safePath);
+  });
+
+  app.delete("/api/workspace/files/:fileName", (req, res) => {
+    const deleted = deleteRealWorkspaceFile(req.params.fileName);
+    return res.json({ deleted });
+  });
+
+  // 2g. Modular ImageGenerationProvider status & execution (never fakes images)
+  app.get("/api/workspace/image-provider", (_req, res) => {
+    const provider = getActiveImageGenerationProvider();
+    return res.json({
+      configured: provider.isConfigured(),
+      providerName: provider.name,
+    });
+  });
+
+  app.post("/api/workspace/generate-image", async (req, res) => {
+    try {
+      const promptRequest =
+        typeof req.body?.promptRequest === "string"
+          ? req.body.promptRequest.trim()
+          : "";
+      if (!promptRequest) {
+        return res.status(400).json({ error: "Image prompt request is required." });
+      }
+      const refinedPrompt = await refineImagePrompt(promptRequest);
+      const provider = getActiveImageGenerationProvider();
+      const result = await provider.generate(refinedPrompt);
+
+      if (!result.configured || !result.imageBase64) {
+        return res.json({
+          configured: false,
+          providerName: result.providerName,
+          refinedPrompt: result.refinedPrompt,
+          message: result.message,
+        });
+      }
+
+      // Save real generated image binary to workspace directory
+      const id = `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const ext = result.mimeType === "image/jpeg" ? "jpg" : "png";
+      const fileName = `sd-image-${id}.${ext}`;
+      const buf = Buffer.from(result.imageBase64, "base64");
+      const targetDir = path.resolve(__dirname, "generated-workspace-files");
+      fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, fileName), buf);
+
+      return res.json({
+        configured: true,
+        providerName: result.providerName,
+        id,
+        title: promptRequest.slice(0, 48),
+        refinedPrompt: result.refinedPrompt,
+        mimeType: result.mimeType ?? "image/png",
+        fileName,
+        sizeBytes: buf.length,
+        downloadUrl: `/api/workspace/files/${encodeURIComponent(fileName)}`,
+        message: result.message,
+        createdAt: Date.now(),
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Image generation failed.";
       return res.status(500).json({ error: message });
     }
   });
@@ -275,11 +534,19 @@ Return ONLY valid JSON with:
         const preferences = Array.isArray(msg.preferences)
           ? (msg.preferences as string[])
           : undefined;
+        const longTermMemories = Array.isArray(msg.longTermMemories)
+          ? (msg.longTermMemories as Array<{
+              key: string;
+              category: string;
+              fact: string;
+            }>)
+          : undefined;
 
         const systemInstruction = buildSdAssistantSystemPrompt({
           languageMode,
           memorySummary,
           preferences,
+          longTermMemories,
         });
 
         try {

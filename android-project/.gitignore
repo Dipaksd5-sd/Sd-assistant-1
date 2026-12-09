@@ -1,0 +1,73 @@
+# =========================================================
+# SD Assistant — Android / Kotlin / Gradle / Security .gitignore
+# =========================================================
+
+# Built application & Gradle outputs
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+bin/
+gen/
+out/
+build/
+app/build/
+release/
+.gradle/
+.kotlin/
+
+# Local configuration & secrets (NEVER commit!)
+local.properties
+.env
+.env.*
+!.env.example
+!local.properties.example
+secrets.properties
+google-services.json
+
+# Signing keystores & certificates (NEVER commit!)
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.crt
+*.cer
+keystore.properties
+
+# Private user data, voice recordings & enrolled voice profiles (NEVER commit!)
+*.wav
+*.pcm
+*.mp3
+*.m4a
+*.ogg
+*.flac
+raw_samples/
+voice_profiles/
+*.db
+*.db-shm
+*.db-wal
+
+# Large downloaded ONNX speaker model weights (downloaded automatically in CI / setup)
+app/src/main/assets/models/*.onnx
+
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# Logs & temporary files
+*.log
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db

@@ -4,13 +4,13 @@ import android.annotation.SuppressLint
 import android.os.Bundle
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import com.sdassistant.SDAssistantApp
 import com.sdassistant.domain.session.SessionState
@@ -20,13 +20,15 @@ import org.json.JSONObject
 
 /**
  * Minimal Compose host that renders your exact approved UI without modifying its layout,
- * bridging mute, call toggle, live captions, timer, orb pulse, and tool confirmations
- * directly to AssistantViewModel and BackgroundAudioService.
+ * bridging mute, call toggle, live captions, timer, orb pulse, tool confirmations,
+ * Dipak Voice Recognition management, and Android BiometricPrompt fallback authentication.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+
+    private val appContainer by lazy { (application as SDAssistantApp).container }
 
     private val viewModel: AssistantViewModel by viewModels {
-        AssistantViewModel.Factory((application as SDAssistantApp).container)
+        AssistantViewModel.Factory(appContainer)
     }
 
     private var webViewRef: WebView? = null
@@ -82,6 +84,15 @@ class MainActivity : ComponentActivity() {
             state.pendingConfirmation?.let { pending ->
                 put("pendingSummary", pending.summary)
             }
+            state.speakerVerification?.let { ver ->
+                put("speakerStatus", ver.status.name)
+                put("speakerOwner", ver.ownerName)
+                put("speakerThreshold", ver.threshold.toDouble())
+                ver.similarityScore?.let { put("speakerScore", it.toDouble()) }
+            }
+            put("privacyAccessState", state.privacyAccessState.name)
+            put("voiceProfileEnrolled", state.isVoiceProfileEnrolled)
+            put("enrollmentMicRecording", state.isEnrollmentMicRecording)
         }
         val js = "window.onSdAssistantState && window.onSdAssistantState(${JSONObject.quote(payload.toString())});"
         webViewRef?.post { webViewRef?.evaluateJavascript(js, null) }
@@ -110,6 +121,48 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun onConfirmTool(approved: Boolean) {
             runOnUiThread { viewModel.confirmSensitiveTool(approved) }
+        }
+
+        @JavascriptInterface
+        fun onStartVoiceEnrollment(saveRawOptIn: Boolean) {
+            runOnUiThread { viewModel.startOwnerVoiceEnrollment(saveRawOptIn) }
+        }
+
+        @JavascriptInterface
+        fun onRecordEnrollmentSample() {
+            runOnUiThread {
+                if (!viewModel.permissionManager.hasMicrophonePermission()) {
+                    permissionLauncher.launch(arrayOf(android.Manifest.permission.RECORD_AUDIO))
+                } else {
+                    viewModel.recordEnrollmentVoiceSample()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onFinalizeVoiceEnrollment() {
+            runOnUiThread { viewModel.finalizeOwnerVoiceEnrollment() }
+        }
+
+        @JavascriptInterface
+        fun onTestOwnerVoice() {
+            runOnUiThread { viewModel.testRegisteredOwnerVoice() }
+        }
+
+        @JavascriptInterface
+        fun onDeleteOwnerVoiceProfile() {
+            runOnUiThread { viewModel.deleteOwnerVoiceProfile() }
+        }
+
+        @JavascriptInterface
+        fun onTriggerDeviceFallbackAuth() {
+            runOnUiThread {
+                appContainer.deviceFallbackAuthenticator.authenticateOwner(this@MainActivity) { ok, _ ->
+                    if (ok) {
+                        viewModel.onDeviceFallbackAuthenticated()
+                    }
+                }
+            }
         }
     }
 }

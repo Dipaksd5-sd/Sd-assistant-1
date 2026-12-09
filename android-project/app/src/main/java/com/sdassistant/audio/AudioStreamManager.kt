@@ -61,7 +61,8 @@ class AudioStreamManager {
     @SuppressLint("MissingPermission")
     fun start(
         onPcm16ChunkEncoded: (base64Pcm: String) -> Unit,
-        onUserSpeechInterrupted: () -> Unit
+        onUserSpeechInterrupted: () -> Unit,
+        onLocalPcm16Shorts: ((ShortArray) -> Unit)? = null
     ): Boolean {
         stop()
         _lastError.value = null
@@ -143,6 +144,19 @@ class AudioStreamManager {
                     val chunk = if (read == buffer.size) buffer.copyOf() else buffer.copyOf(read)
                     val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
                     onPcm16ChunkEncoded(b64)
+
+                    if (onLocalPcm16Shorts != null && read >= 2) {
+                        val sampleCount = read / 2
+                        val shorts = ShortArray(sampleCount)
+                        var idx = 0
+                        while (idx < sampleCount) {
+                            val lo = chunk[idx * 2].toInt() and 0xFF
+                            val hi = chunk[idx * 2 + 1].toInt()
+                            shorts[idx] = ((hi shl 8) or lo).toShort()
+                            idx++
+                        }
+                        onLocalPcm16Shorts(shorts)
+                    }
                 }
             }
         }

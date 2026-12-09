@@ -22,3 +22,13 @@
 
 # Keep Room entities & DAOs
 -keep class com.sdassistant.data.memory.** { *; }
+
+# Keep ONNX Runtime Mobile JNI classes & speaker profile serialization
+-keep class ai.onnxruntime.** { *; }
+-keep,includedescriptorclasses class com.sdassistant.speaker.**$$serializer { *; }
+-keepclassmembers class com.sdassistant.speaker.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.sdassistant.speaker.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AudioStreamManager } from "./audio/AudioStreamManager";
 import { WakeWordListener } from "./audio/WakeWordListener";
 import {
+  DrawerTab,
   KeypadDrawer,
   LanguageMode,
   VoiceOption,
@@ -15,11 +16,46 @@ import {
 } from "./services/browserToolExecutor";
 import {
   clearAllMemory,
+  clearLongTermMemories,
+  deleteLongTermFactById,
+  forgetLongTermFact,
   loadMemory,
+  LongTermMemoryCategory,
   PersistentMemoryState,
+  recordTempContext,
+  rememberLongTermFact,
   saveMemory,
   summarizeMemoryWithGemini,
+  updateLongTermFact,
 } from "./services/memoryStore";
+import {
+  deleteWorkspaceFileOnServer,
+  generateWorkspaceItemViaApi,
+  ImageGenerationNotice,
+  loadWorkspaceItems,
+  requestImageGenerationViaApi,
+  saveManualWorkspaceFileViaApi,
+  saveWorkspaceItems,
+  shareWorkspaceItemNatively,
+  WorkspaceFileType,
+  WorkspaceItem,
+} from "./services/workspaceStore";
+import {
+  deleteOwnerVoiceProfile,
+  loadOwnerVoiceProfile,
+  LocalOwnerVoiceProfile,
+  OWNER_DISPLAY_NAME,
+  saveOwnerVoiceProfile,
+  SpeakerVerificationOutcome,
+} from "./services/speakerProfileStore";
+import {
+  BackgroundVoiceVerifier,
+  classifyToolCategory,
+  evaluateSmartPrivacyAccess,
+  mapVerificationToAccessState,
+  OWNER_PRIVATE_REFUSAL_MESSAGE,
+  PrivacyAccessState,
+} from "./services/privacyAccessController";
 
 type CallStatus = "idle" | "connecting" | "active" | "reconnecting";
 
@@ -33,9 +69,12 @@ export default function App() {
   const [callStatus, setCallStatus] = useState<CallStatus>("idle");
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
-  const [liveCaption, setLiveCaption] = useState("“Hello Boss!\nTap call to talk…”");
+  const [liveCaption, setLiveCaption] = useState(
+    "“Hello Boss!\nTap call to talk…”"
+  );
   const [orbScale, setOrbScale] = useState(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("workspace");
 
   // Voice, language, wake word settings
   const [voices, setVoices] = useState<VoiceOption[]>([]);
@@ -50,7 +89,7 @@ export default function App() {
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
   const wakeWordSupported = WakeWordListener.isSupported();
 
-  // Persistent memory & tools
+  // Smart 3-tier memory & device tools
   const [memory, setMemory] = useState<PersistentMemoryState>(() =>
     loadMemory()
   );
@@ -65,23 +104,100 @@ export default function App() {
     lastOpenedApp: null,
   });
 
+  // Separate persistent AI Workspace state (isolated from Long-Term User Memory)
+  const [workspaceItems, setWorkspaceItems] = useState<WorkspaceItem[]>(() =>
+    loadWorkspaceItems()
+  );
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(
+    () => loadWorkspaceItems()[0]?.id ?? null
+  );
+  const [isGeneratingWorkspace, setIsGeneratingWorkspace] = useState(false);
+  const [imageNotice, setImageNotice] = useState<ImageGenerationNotice | null>(
+    null
+  );
+
+  // Dipak local speaker verification profile & status
+  const [ownerVoiceProfile, setOwnerVoiceProfile] =
+    useState<LocalOwnerVoiceProfile | null>(() => loadOwnerVoiceProfile());
+  const [fallbackOwnerUnlocked, setFallbackOwnerUnlocked] = useState(false);
+  const [speakerVerification, setSpeakerVerification] =
+    useState<SpeakerVerificationOutcome>(() => {
+      const existing = loadOwnerVoiceProfile();
+      return existing
+        ? {
+            status: "INSUFFICIENT_AUDIO",
+            ownerName: existing.ownerName,
+            similarityScore: null,
+            threshold: existing.configuredThreshold,
+            qualityReport: null,
+            message: `Background Voice ID ready for ${existing.ownerName}. Normal conversation works for everyone; private data locks until owner is verified.`,
+            checkedAt: Date.now(),
+          }
+        : {
+            status: "NOT_ENROLLED",
+            ownerName: OWNER_DISPLAY_NAME,
+            similarityScore: null,
+            threshold: 0.72,
+            qualityReport: null,
+            message: `Enroll ${OWNER_DISPLAY_NAME}'s voice (5–10 samples) to protect private data & owner commands.`,
+            checkedAt: Date.now(),
+          };
+    });
+  const [privacyAccessState, setPrivacyAccessState] =
+    useState<PrivacyAccessState>(() =>
+      loadOwnerVoiceProfile() ? "INSUFFICIENT_AUDIO" : "VERIFICATION_UNAVAILABLE"
+    );
+
   // Mutable refs to prevent stale closures inside WebSocket & onaudioprocess callbacks
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef<AudioStreamManager | null>(null);
   const wakeWordRef = useRef<WakeWordListener | null>(null);
+  const bgVoiceVerifierRef = useRef<BackgroundVoiceVerifier>(
+    new BackgroundVoiceVerifier()
+  );
   const userStoppedRef = useRef(false);
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const inputTranscriptBufRef = useRef("");
   const outputTranscriptBufRef = useRef("");
   const memoryRef = useRef(memory);
+  const workspaceRef = useRef(workspaceItems);
+  const activeWorkspaceIdRef = useRef(activeWorkspaceId);
   const deviceStateRef = useRef(deviceState);
   const selectedVoiceRef = useRef(selectedVoice);
   const languageModeRef = useRef(languageMode);
+  const ownerVoiceProfileRef = useRef(ownerVoiceProfile);
+  const speakerVerificationRef = useRef(speakerVerification);
+  const privacyAccessStateRef = useRef(privacyAccessState);
+  const fallbackOwnerUnlockedRef = useRef(fallbackOwnerUnlocked);
+
+  useEffect(() => {
+    ownerVoiceProfileRef.current = ownerVoiceProfile;
+  }, [ownerVoiceProfile]);
+
+  useEffect(() => {
+    speakerVerificationRef.current = speakerVerification;
+  }, [speakerVerification]);
+
+  useEffect(() => {
+    privacyAccessStateRef.current = privacyAccessState;
+  }, [privacyAccessState]);
+
+  useEffect(() => {
+    fallbackOwnerUnlockedRef.current = fallbackOwnerUnlocked;
+  }, [fallbackOwnerUnlocked]);
 
   useEffect(() => {
     memoryRef.current = memory;
   }, [memory]);
+
+  useEffect(() => {
+    workspaceRef.current = workspaceItems;
+  }, [workspaceItems]);
+
+  useEffect(() => {
+    activeWorkspaceIdRef.current = activeWorkspaceId;
+  }, [activeWorkspaceId]);
 
   useEffect(() => {
     deviceStateRef.current = deviceState;
@@ -147,6 +263,83 @@ export default function App() {
     []
   );
 
+  const upsertWorkspaceItem = useCallback((item: WorkspaceItem) => {
+    setWorkspaceItems((prev) => {
+      const next = [item, ...prev.filter((i) => i.id !== item.id)];
+      saveWorkspaceItems(next);
+      return next;
+    });
+    setActiveWorkspaceId(item.id);
+  }, []);
+
+  const handleGenerateWorkspaceContent = useCallback(
+    async (
+      request: string,
+      title: string,
+      fileType: WorkspaceFileType,
+      description?: string
+    ) => {
+      setIsGeneratingWorkspace(true);
+      try {
+        const created = await generateWorkspaceItemViaApi({
+          request,
+          title,
+          fileType,
+          description,
+        });
+        upsertWorkspaceItem(created);
+        return created;
+      } finally {
+        setIsGeneratingWorkspace(false);
+      }
+    },
+    [upsertWorkspaceItem]
+  );
+
+  const handleSaveWorkspaceEdits = useCallback(
+    async (item: WorkspaceItem, newTitle: string, newContent: string) => {
+      const saved = await saveManualWorkspaceFileViaApi({
+        id: item.id,
+        title: newTitle,
+        content: newContent,
+        fileType: item.fileType,
+        description: item.description,
+        previousFileName: item.fileName,
+      });
+      upsertWorkspaceItem({ ...saved, createdAt: item.createdAt });
+    },
+    [upsertWorkspaceItem]
+  );
+
+  const handleDeleteWorkspaceItem = useCallback(async (item: WorkspaceItem) => {
+    await deleteWorkspaceFileOnServer(item.fileName);
+    setWorkspaceItems((prev) => {
+      const remaining = prev.filter((i) => i.id !== item.id);
+      saveWorkspaceItems(remaining);
+      if (activeWorkspaceIdRef.current === item.id) {
+        setActiveWorkspaceId(remaining[0]?.id ?? null);
+      }
+      return remaining;
+    });
+  }, []);
+
+  const handleGenerateImage = useCallback(
+    async (promptRequest: string) => {
+      setIsGeneratingWorkspace(true);
+      try {
+        const notice = await requestImageGenerationViaApi(promptRequest);
+        setImageNotice(notice);
+        if (notice.configured && notice.item) {
+          upsertWorkspaceItem(notice.item);
+        }
+        return notice;
+      } finally {
+        setIsGeneratingWorkspace(false);
+      }
+    },
+    [upsertWorkspaceItem]
+  );
+
   const flushTranscriptBuffers = useCallback(() => {
     if (inputTranscriptBufRef.current.trim()) {
       appendMemoryTurn("user", inputTranscriptBufRef.current);
@@ -161,7 +354,11 @@ export default function App() {
   const sendToolResponseToServer = useCallback(
     (
       call: ToolCallPayload,
-      result: { success: boolean; message: string; data?: Record<string, unknown> }
+      result: {
+        success: boolean;
+        message: string;
+        data?: Record<string, unknown>;
+      }
     ) => {
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -193,7 +390,14 @@ export default function App() {
         },
         ...prev.slice(0, 29),
       ]);
-      appendMemoryTurn("tool", `${call.name}: ${result.message}`);
+      // Temporary device readings like battery go ONLY to auto-expiring Temporary Context
+      if (call.name === "getBatteryInfo") {
+        setMemory((prev) =>
+          recordTempContext(prev, "battery_status", result.message)
+        );
+      } else {
+        appendMemoryTurn("tool", `${call.name}: ${result.message}`);
+      }
     },
     [appendMemoryTurn]
   );
@@ -255,7 +459,7 @@ export default function App() {
         setLiveCaption("“Call ended, Boss.\nTap call anytime.”");
       }
 
-      // Summarize conversation quietly in background after call ends
+      // Extract ONLY durable long-term facts (excluding temporary device info) after call ends
       if (memoryRef.current.turns.length >= 2) {
         summarizeMemoryWithGemini(memoryRef.current)
           .then((updated) => setMemory(updated))
@@ -267,6 +471,285 @@ export default function App() {
     [flushTranscriptBuffers]
   );
 
+  const handleToolCallExecution = useCallback(
+    async (call: ToolCallPayload) => {
+      const args = call.args ?? {};
+
+      // Central Smart Privacy Access enforcement whenever Dipak's Voice ID is enrolled
+      const hasProfile = ownerVoiceProfileRef.current !== null;
+      if (hasProfile) {
+        const category = classifyToolCategory(
+          call.name,
+          typeof args.scope === "string" ? args.scope : undefined
+        );
+        const decision = evaluateSmartPrivacyAccess(
+          category,
+          privacyAccessStateRef.current,
+          fallbackOwnerUnlockedRef.current
+        );
+        if (!decision.allowed) {
+          sendToolResponseToServer(call, {
+            success: false,
+            message:
+              decision.politeRefusalMessage ?? OWNER_PRIVATE_REFUSAL_MESSAGE,
+            data: {
+              accessState: decision.accessState,
+              requiresDeviceAuth: decision.requiresDeviceAuth,
+            },
+          });
+          return;
+        }
+      }
+
+      // Dynamic Owner-Private Context Retrieval (Dipak-only when enrolled)
+      if (call.name === "getOwnerPrivateContext") {
+        const scopeArg = String(args.scope ?? "all").toLowerCase();
+        const mem = memoryRef.current;
+        const parts: string[] = [];
+
+        if (scopeArg === "memory" || scopeArg === "all") {
+          if (mem.longTerm.length > 0) {
+            parts.push(
+              `DIPAK LONG-TERM MEMORIES:\n${mem.longTerm
+                .map((m) => `- [${m.category}/${m.key}]: ${m.fact}`)
+                .join("\n")}`
+            );
+          }
+          if (mem.preferences.length > 0) {
+            parts.push(
+              `DIPAK PREFERENCES:\n${mem.preferences.map((p) => `- ${p}`).join("\n")}`
+            );
+          }
+        }
+        if (scopeArg === "history" || scopeArg === "all") {
+          const recent = mem.turns
+            .slice(-10)
+            .map((t) => `${t.role === "user" ? "Dipak" : "SD"}: ${t.text}`)
+            .join("\n");
+          if (mem.summary || recent) {
+            parts.push(
+              `PRIVATE CONVERSATION HISTORY:\n${[mem.summary, recent]
+                .filter(Boolean)
+                .join("\n")}`
+            );
+          }
+        }
+        if (scopeArg === "files" || scopeArg === "all") {
+          const files = workspaceRef.current.slice(0, 8);
+          if (files.length > 0) {
+            parts.push(
+              `DIPAK PRIVATE WORKSPACE FILES:\n${files
+                .map((f) => `- ${f.title} (${f.fileName})`)
+                .join("\n")}`
+            );
+          }
+        }
+
+        sendToolResponseToServer(call, {
+          success: true,
+          message:
+            parts.join("\n\n") ||
+            `Owner verified (${OWNER_DISPLAY_NAME}). No saved items matched that private category yet.`,
+          data: { accessState: privacyAccessStateRef.current },
+        });
+        return;
+      }
+
+      // Smart Memory Voice Tools
+      if (call.name === "rememberFact") {
+        const res = rememberLongTermFact(
+          memoryRef.current,
+          String(args.key ?? ""),
+          (String(args.category ?? "preference") as LongTermMemoryCategory),
+          String(args.fact ?? ""),
+          true
+        );
+        setMemory(res.state);
+        sendToolResponseToServer(call, {
+          success: res.saved,
+          message: res.message,
+        });
+        return;
+      }
+
+      if (call.name === "updateMemory") {
+        const res = updateLongTermFact(
+          memoryRef.current,
+          String(args.key ?? ""),
+          String(args.newFact ?? "")
+        );
+        setMemory(res.state);
+        sendToolResponseToServer(call, {
+          success: res.updated,
+          message: res.message,
+        });
+        return;
+      }
+
+      if (call.name === "forgetFact") {
+        const res = forgetLongTermFact(
+          memoryRef.current,
+          String(args.query ?? "")
+        );
+        setMemory(res.state);
+        sendToolResponseToServer(call, {
+          success: res.deletedCount > 0,
+          message: res.message,
+        });
+        return;
+      }
+
+      // AI Workspace Voice Tools
+      if (call.name === "generateWorkspaceContent") {
+        try {
+          setDrawerTab("workspace");
+          setDrawerOpen(true);
+          const created = await handleGenerateWorkspaceContent(
+            String(args.request ?? ""),
+            String(args.title ?? "SD Output"),
+            (String(args.fileType ?? "prompt") as WorkspaceFileType),
+            typeof args.description === "string" ? args.description : undefined
+          );
+          sendToolResponseToServer(call, {
+            success: true,
+            message: `Generated ${created.fileName} and opened it in AI Workspace ready to copy, download, or share.`,
+            data: { fileName: created.fileName, title: created.title },
+          });
+        } catch (err) {
+          sendToolResponseToServer(call, {
+            success: false,
+            message:
+              err instanceof Error ? err.message : "Failed to generate file.",
+          });
+        }
+        return;
+      }
+
+      if (call.name === "saveToWorkspace") {
+        try {
+          const saved = await saveManualWorkspaceFileViaApi({
+            title: String(args.title ?? "Saved Prompt"),
+            content: String(args.content ?? ""),
+            fileType: String(args.fileType ?? "prompt"),
+          });
+          upsertWorkspaceItem(saved);
+          setDrawerTab("workspace");
+          setDrawerOpen(true);
+          sendToolResponseToServer(call, {
+            success: true,
+            message: `Saved "${saved.title}" as real file ${saved.fileName} in AI Workspace.`,
+          });
+        } catch (err) {
+          sendToolResponseToServer(call, {
+            success: false,
+            message:
+              err instanceof Error ? err.message : "Failed to save to workspace.",
+          });
+        }
+        return;
+      }
+
+      if (call.name === "openWorkspaceItem") {
+        const q = String(args.query ?? "").trim().toLowerCase();
+        const list = workspaceRef.current;
+        const found = !q
+          ? list[0]
+          : list.find(
+              (item) =>
+                item.title.toLowerCase().includes(q) ||
+                item.fileName.toLowerCase().includes(q) ||
+                item.fileType.toLowerCase().includes(q)
+            ) ?? list[0];
+
+        if (!found) {
+          sendToolResponseToServer(call, {
+            success: false,
+            message: "No saved files exist in AI Workspace yet.",
+          });
+          return;
+        }
+        setActiveWorkspaceId(found.id);
+        setDrawerTab("workspace");
+        setDrawerOpen(true);
+        sendToolResponseToServer(call, {
+          success: true,
+          message: `Opened "${found.title}" (${found.fileName}) in AI Workspace.`,
+        });
+        return;
+      }
+
+      if (call.name === "shareWorkspaceItem") {
+        const q = String(args.query ?? "").trim().toLowerCase();
+        const list = workspaceRef.current;
+        const target = !q
+          ? list.find((i) => i.id === activeWorkspaceIdRef.current) ?? list[0]
+          : list.find(
+              (item) =>
+                item.title.toLowerCase().includes(q) ||
+                item.fileName.toLowerCase().includes(q)
+            ) ?? list[0];
+
+        if (!target) {
+          sendToolResponseToServer(call, {
+            success: false,
+            message: "No generated file available to share in AI Workspace.",
+          });
+          return;
+        }
+        const shared = await shareWorkspaceItemNatively(target);
+        sendToolResponseToServer(call, {
+          success: shared.ok,
+          message: shared.message,
+        });
+        return;
+      }
+
+      if (call.name === "generateImageAsset") {
+        try {
+          setDrawerTab("workspace");
+          setDrawerOpen(true);
+          const notice = await handleGenerateImage(
+            String(args.promptRequest ?? "")
+          );
+          sendToolResponseToServer(call, {
+            success: notice.configured,
+            message: notice.message,
+            data: {
+              configured: notice.configured,
+              refinedPrompt: notice.refinedPrompt,
+            },
+          });
+        } catch (err) {
+          sendToolResponseToServer(call, {
+            success: false,
+            message:
+              err instanceof Error ? err.message : "Image generation error.",
+          });
+        }
+        return;
+      }
+
+      // Existing 13 Native Android Device Tools (preserved untouched)
+      if (call.sensitive) {
+        setPendingConfirmation(call);
+        setLiveCaption(`“${formatConfirmationSummary(call)}”`);
+      } else {
+        const result = await executeDeviceToolInWebRuntime(
+          call,
+          deviceStateRef.current,
+          (patch) => setDeviceState((prev) => ({ ...prev, ...patch }))
+        );
+        sendToolResponseToServer(call, result);
+      }
+    },
+    [
+      handleGenerateImage,
+      handleGenerateWorkspaceContent,
+      sendToolResponseToServer,
+      upsertWorkspaceItem,
+    ]
+  );
+
   const startSession = useCallback(async () => {
     wakeWordRef.current?.stop();
     userStoppedRef.current = false;
@@ -276,6 +759,12 @@ export default function App() {
     const audioManager = new AudioStreamManager();
     audioRef.current = audioManager;
     audioManager.setMuted(isMuted);
+    bgVoiceVerifierRef.current.reset();
+    if (ownerVoiceProfileRef.current) {
+      setPrivacyAccessState("INSUFFICIENT_AUDIO");
+    } else {
+      setPrivacyAccessState("VERIFICATION_UNAVAILABLE");
+    }
 
     const micOk = await audioManager.start({
       onPcm16Base64: (base64) => {
@@ -284,11 +773,23 @@ export default function App() {
           ws.send(JSON.stringify({ type: "audio", data: base64 }));
         }
       },
+      onLocalPcm16Float: (samples16k) => {
+        // Automatic background Voice ID without interrupting conversation or opening a separate screen
+        bgVoiceVerifierRef.current.pushChunk(
+          samples16k,
+          ownerVoiceProfileRef.current,
+          privacyAccessStateRef.current,
+          (outcome, nextAccessState) => {
+            setSpeakerVerification(outcome);
+            setPrivacyAccessState(nextAccessState);
+          }
+        );
+      },
       onAmplitude: (level) => {
         setOrbScale(1 + Math.min(0.22, level * 0.65));
       },
       onLocalInterruption: () => {
-        setLiveCaption("“Listening, Boss…”");
+        setLiveCaption("“Listening…”");
       },
       onError: (msg) => {
         setLiveCaption(`“${msg}”`);
@@ -305,14 +806,21 @@ export default function App() {
     wsRef.current = ws;
 
     ws.onopen = () => {
+      // Smart Privacy Access: When Dipak's Voice ID is enrolled, NEVER pre-load private memories
+      // into the static session prompt — fetch dynamically via getOwnerPrivateContext so
+      // mid-conversation speaker switches immediately lock private data.
+      const preLoadPrivateMemory = ownerVoiceProfileRef.current === null;
+
       const mem = memoryRef.current;
-      const recentContext = mem.turns
-        .slice(-8)
-        .map((t) => `${t.role === "user" ? "Boss" : "SD"}: ${t.text}`)
-        .join("\n");
-      const combinedSummary = [mem.summary, recentContext]
-        .filter(Boolean)
-        .join("\n\n");
+      const recentContext = preLoadPrivateMemory
+        ? mem.turns
+            .slice(-8)
+            .map((t) => `${t.role === "user" ? "Boss" : "SD"}: ${t.text}`)
+            .join("\n")
+        : "";
+      const combinedSummary = preLoadPrivateMemory
+        ? [mem.summary, recentContext].filter(Boolean).join("\n\n")
+        : "";
 
       ws.send(
         JSON.stringify({
@@ -320,7 +828,14 @@ export default function App() {
           voiceName: selectedVoiceRef.current || undefined,
           languageMode: languageModeRef.current,
           memorySummary: combinedSummary,
-          preferences: mem.preferences,
+          preferences: preLoadPrivateMemory ? mem.preferences : [],
+          longTermMemories: preLoadPrivateMemory
+            ? mem.longTerm.map((m) => ({
+                key: m.key,
+                category: m.category,
+                fact: m.fact,
+              }))
+            : [],
         })
       );
     };
@@ -376,17 +891,7 @@ export default function App() {
             ? (msg.calls as ToolCallPayload[])
             : [];
           for (const call of calls) {
-            if (call.sensitive) {
-              setPendingConfirmation(call);
-              setLiveCaption(`“${formatConfirmationSummary(call)}”`);
-            } else {
-              const result = await executeDeviceToolInWebRuntime(
-                call,
-                deviceStateRef.current,
-                (patch) => setDeviceState((prev) => ({ ...prev, ...patch }))
-              );
-              sendToolResponseToServer(call, result);
-            }
+            await handleToolCallExecution(call);
           }
           break;
         }
@@ -427,7 +932,7 @@ export default function App() {
         audioRef.current?.stop();
       }
     };
-  }, [flushTranscriptBuffers, isMuted, sendToolResponseToServer, stopSession]);
+  }, [flushTranscriptBuffers, handleToolCallExecution, isMuted, stopSession]);
 
   // Wake word listener while idle
   useEffect(() => {
@@ -484,6 +989,24 @@ export default function App() {
     }
   };
 
+  const handleAddLongTermMemory = (
+    key: string,
+    category: LongTermMemoryCategory,
+    fact: string
+  ) => {
+    const res = rememberLongTermFact(memory, key, category, fact, true);
+    setMemory(res.state);
+    return { saved: res.saved, message: res.message };
+  };
+
+  const handleDeleteLongTermMemory = (id: string) => {
+    setMemory((prev) => deleteLongTermFactById(prev, id));
+  };
+
+  const handleClearLongTermMemory = () => {
+    setMemory((prev) => clearLongTermMemories(prev));
+  };
+
   const handleDeleteTurn = (id: string) => {
     setMemory((prev) => {
       const next = { ...prev, turns: prev.turns.filter((t) => t.id !== id) };
@@ -507,7 +1030,7 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen w-full items-center justify-center bg-[#eef1f7]">
-      {/* Screen only: no phone border, no status bar, no notch */}
+      {/* Screen only: no phone border, no status bar, no notch — UNCHANGED */}
       <div className="relative h-[791px] w-[366px] flex-none overflow-hidden bg-[#eef1f7]">
         {/* Blurred blue call card */}
         <div className="absolute top-[40px] left-[20px] h-[586px] w-[326px] rounded-[78px] bg-[linear-gradient(180deg,#6fcdfb_0%,#86dcff_14%,#4aaef2_38%,#1d6fdc_62%,#0d2da8_82%,#17247f_100%)] blur-[9px]" />
@@ -534,7 +1057,7 @@ export default function App() {
           {liveCaption}
         </div>
 
-        {/* Orb (reactive subtle scale driven by live PCM audio amplitude) */}
+        {/* Orb */}
         <button
           type="button"
           onClick={() => {
@@ -627,7 +1150,7 @@ export default function App() {
           </svg>
         </button>
 
-        {/* Keypad (opens Android Kotlin ZIP + Voice + Memory + Tools sheet) */}
+        {/* Keypad (opens Toolbox with AI Workspace, Smart Memory, Voice, Tools, Android ZIP) */}
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
@@ -647,9 +1170,11 @@ export default function App() {
           </svg>
         </button>
 
-        {/* Slide-up Controls & Android Kotlin ZIP Sheet */}
+        {/* Slide-up Toolbox Sheet */}
         <KeypadDrawer
           open={drawerOpen}
+          activeTab={drawerTab}
+          onChangeTab={setDrawerTab}
           onClose={() => setDrawerOpen(false)}
           voices={voices}
           selectedVoice={selectedVoice}
@@ -662,12 +1187,74 @@ export default function App() {
           memory={memory}
           isSummarizing={isSummarizing}
           onSummarizeMemory={handleSummarizeMemory}
+          onAddLongTermMemory={handleAddLongTermMemory}
+          onDeleteLongTermMemory={handleDeleteLongTermMemory}
+          onClearLongTermMemory={handleClearLongTermMemory}
           onDeleteTurn={handleDeleteTurn}
           onClearMemory={handleClearMemory}
           toolLogs={toolLogs}
           deviceState={deviceState}
           isConnected={callStatus === "active"}
           onSendTextCommand={handleSendTextCommand}
+          workspaceItems={workspaceItems}
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspaceItem={setActiveWorkspaceId}
+          isGeneratingWorkspace={isGeneratingWorkspace}
+          onGenerateWorkspaceContent={async (req, title, type) => {
+            await handleGenerateWorkspaceContent(req, title, type);
+          }}
+          onSaveWorkspaceEdits={handleSaveWorkspaceEdits}
+          onDeleteWorkspaceItem={handleDeleteWorkspaceItem}
+          imageNotice={imageNotice}
+          onGenerateImage={async (req) => {
+            await handleGenerateImage(req);
+          }}
+          ownerVoiceProfile={ownerVoiceProfile}
+          speakerVerification={speakerVerification}
+          privacyAccessState={privacyAccessState}
+          fallbackOwnerUnlocked={fallbackOwnerUnlocked}
+          onSaveOwnerVoiceProfile={(prof) => {
+            saveOwnerVoiceProfile(prof);
+            setOwnerVoiceProfile(prof);
+            setPrivacyAccessState("VERIFIED_OWNER");
+          }}
+          onDeleteOwnerVoiceProfile={() => {
+            deleteOwnerVoiceProfile();
+            setOwnerVoiceProfile(null);
+            setFallbackOwnerUnlocked(false);
+            setPrivacyAccessState("VERIFICATION_UNAVAILABLE");
+            setSpeakerVerification({
+              status: "NOT_ENROLLED",
+              ownerName: OWNER_DISPLAY_NAME,
+              similarityScore: null,
+              threshold: 0.72,
+              qualityReport: null,
+              message: `Owner voice profile for ${OWNER_DISPLAY_NAME} deleted.`,
+              checkedAt: Date.now(),
+            });
+          }}
+          onSpeakerVerificationResult={(res) => {
+            setSpeakerVerification(res);
+            setPrivacyAccessState(
+              mapVerificationToAccessState(
+                res,
+                ownerVoiceProfileRef.current !== null
+              )
+            );
+          }}
+          onUpdateSpeakerThreshold={(threshold) => {
+            setOwnerVoiceProfile((prev) => {
+              if (!prev) return prev;
+              const updated = {
+                ...prev,
+                configuredThreshold: threshold,
+                updatedAt: Date.now(),
+              };
+              saveOwnerVoiceProfile(updated);
+              return updated;
+            });
+          }}
+          onToggleFallbackOwnerUnlock={setFallbackOwnerUnlocked}
         />
       </div>
     </div>
