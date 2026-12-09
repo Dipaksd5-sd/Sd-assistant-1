@@ -1,0 +1,6 @@
+{
+  "name": "SD Assistant",
+  "description": "Real-time voice-to-voice personal AI assistant powered by Gemini Live API with Hindi, Hinglish, and English support plus a complete downloadable Native Android Kotlin Clean Architecture project.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

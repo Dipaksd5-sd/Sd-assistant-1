@@ -1,0 +1,13 @@
+# Copy this file to local.properties and fill in your local paths and keys.
+# NEVER commit local.properties to version control.
+
+sdk.dir=/path/to/Android/Sdk
+
+# Optional dev key for debug builds (at runtime, key is stored encrypted via Android Keystore)
+GEMINI_API_KEY=
+
+# Optional Release APK signing credentials
+RELEASE_STORE_FILE=
+RELEASE_STORE_PASSWORD=
+RELEASE_KEY_ALIAS=
+RELEASE_KEY_PASSWORD=

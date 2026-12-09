@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SD Assistant Call</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+html,body{margin:0;min-height:100%;background:#eef1f7}
+body{display:flex;align-items:center;justify-content:center;min-height:100vh}
+button{font-family:inherit}
+</style>
+</head>
+<body>
+
+<!-- screen only: no phone border, no status bar, no notch -->
+<div style="position: relative; width: 366px; height: 791px; flex: none; background: #eef1f7; overflow: hidden; font-family: Inter, -apple-system, 'SF Pro Display', system-ui, sans-serif">
+
+<!-- blurred blue call card -->
+<div style="position: absolute; left: 20px; top: 40px; width: 326px; height: 586px; border-radius: 78px; background: linear-gradient(180deg, #6fcdfb 0%, #86dcff 14%, #4aaef2 38%, #1d6fdc 62%, #0d2da8 82%, #17247f 100%); filter: blur(9px)"></div>
+<div style="position: absolute; left: 34px; top: 54px; width: 298px; height: 558px; border-radius: 66px; background: radial-gradient(ellipse at 50% 12%, rgba(140, 230, 255, 0.85) 0%, rgba(140, 230, 255, 0) 55%); filter: blur(14px)"></div>
+
+<!-- name + timer -->
+<div style="position: absolute; left: 0; top: 100px; width: 366px; text-align: center; font-size: 18px; font-weight: 500; color: #4f86c9; line-height: 24px">sd assistant</div>
+<div id="sd-timer" style="position: absolute; left: 0; top: 132px; width: 366px; text-align: center; font-size: 15px; font-weight: 400; color: #6aa6df; line-height: 20px">00:00</div>
+
+<!-- live caption -->
+<div id="sd-caption" style="position: absolute; left: 0; top: 268px; width: 366px; text-align: center; font-size: 24px; font-weight: 500; color: #ffffff; line-height: 31px; letter-spacing: -0.2px">“Hello Boss!</div>
+
+<!-- orb -->
+<div id="sd-orb" style="position: absolute; left: 120px; top: 428px; width: 130px; height: 130px; border-radius: 50%; background: radial-gradient(circle at 42% 38%, #5ee2ff 0%, #25b4f5 38%, #1470e0 68%, #0d3fb8 100%); filter: blur(1.5px); box-shadow: 0 0 40px rgba(60, 170, 255, 0.55); transition: transform 80ms ease-out"></div>
+<div style="position: absolute; left: 150px; top: 452px; width: 70px; height: 60px; border-radius: 50%; background: radial-gradient(circle, rgba(190, 245, 255, 0.75) 0%, rgba(190, 245, 255, 0) 70%); filter: blur(6px); pointer-events: none"></div>
+
+<!-- bottom control bar -->
+<div style="position: absolute; left: 32px; top: 652px; width: 302px; height: 90px; border-radius: 45px; background: #e7ebf3"></div>
+
+<!-- mute -->
+<button id="btn-mute" aria-label="Mute microphone" onclick="window.SDAndroid && SDAndroid.onToggleMute()" style="position: absolute; left: 38px; top: 659px; width: 76px; height: 76px; border-radius: 50%; border: none; padding: 0; background: #e3e7f0; display: flex; align-items: center; justify-content: center; cursor: pointer">
+<svg aria-hidden="true" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#586178" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9.3V6a3 3 0 0 1 5.9-.8"/><path d="M15 9.5V11a3 3 0 0 1-4.6 2.5"/><path d="M5.5 11a6.5 6.5 0 0 0 10.2 5.3"/><path d="M18.5 11a6.5 6.5 0 0 1-.6 2.7"/><path d="M12 17.5V21"/><path d="M9 21h6"/><path d="M3.5 3.5l17 17"/></svg>
+</button>
+
+<!-- end call -->
+<button id="btn-call" aria-label="End call" onclick="window.SDAndroid && SDAndroid.onToggleCall()" style="position: absolute; left: 136px; top: 668px; width: 86px; height: 86px; border-radius: 50%; border: none; padding: 0; background: linear-gradient(180deg, #ff7a52 0%, #f0566a 100%); box-shadow: 0 8px 18px rgba(240, 86, 90, 0.35); display: flex; align-items: center; justify-content: center; cursor: pointer">
+<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="#ffffff"><path d="M12 9c-2.3 0-4.5.4-6.4 1.2-.9.4-1.4 1.3-1.4 2.2v1.3c0 .7.8 1.2 1.5.9l2.6-1.1c.5-.2.8-.7.8-1.2v-.9c1.5-.4 3.1-.4 4.6 0v.9c0 .5.3 1 .8 1.2l2.6 1.1c.7.3 1.5-.2 1.5-.9v-1.3c0-.9-.5-1.8-1.4-2.2C16.5 9.4 14.3 9 12 9z"/></svg>
+</button>
+
+<!-- keypad -->
+<button aria-label="Open keypad" style="position: absolute; left: 244px; top: 659px; width: 76px; height: 76px; border-radius: 50%; border: none; padding: 0; background: #e3e7f0; display: flex; align-items: center; justify-content: center; cursor: pointer">
+<svg aria-hidden="true" width="30" height="34" viewBox="0 0 30 34" fill="#4d5575"><circle cx="5" cy="5" r="3.2"/><circle cx="15" cy="5" r="3.2"/><circle cx="25" cy="5" r="3.2"/><circle cx="5" cy="14" r="3.2"/><circle cx="15" cy="14" r="3.2"/><circle cx="25" cy="14" r="3.2"/><circle cx="5" cy="23" r="3.2"/><circle cx="15" cy="23" r="3.2"/><circle cx="25" cy="23" r="3.2"/></svg>
+</button>
+
+</div>
+<script>
+window.onSdAssistantState = function(rawJson) {
+  try {
+    var s = JSON.parse(rawJson);
+    var m = String(Math.floor((s.elapsedSeconds || 0) / 60)).padStart(2, '0');
+    var sec = String((s.elapsedSeconds || 0) % 60).padStart(2, '0');
+    document.getElementById('sd-timer').textContent = m + ':' + sec;
+    if (s.caption) document.getElementById('sd-caption').textContent = s.caption;
+    var scale = 1 + Math.min(0.24, (s.amplitude || 0) * 0.45);
+    document.getElementById('sd-orb').style.transform = 'scale(' + scale.toFixed(3) + ')';
+    document.getElementById('btn-mute').style.opacity = s.muted ? '0.55' : '1';
+  } catch (e) {}
+};
+</script>
+</body>
+</html>
